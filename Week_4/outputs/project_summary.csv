@@ -1,0 +1,7 @@
+stage,model,data,PR-AUC,ROC-AUC
+Week 2,Majority class,CV (5 folds),0.114 ± 0.000,0.500 ± 0.000
+Week 2,Logistic regression (baseline),CV (5 folds),0.214 ± 0.002,0.663 ± 0.007
+Week 3,"Gradient boosting, balanced (nested CV)",CV (5 folds),0.230 ± 0.004,0.674 ± 0.008
+Week 4,GB unweighted (final),CV (5 folds),0.233 ± 0.005,0.676 ± 0.007
+Week 4,LR baseline (week 2),Test (once),"0.220 [0.198, 0.240]","0.667 [0.652, 0.682]"
+Week 4,GB unweighted (final),Test (once),"0.238 [0.214, 0.261]","0.675 [0.660, 0.690]"

@@ -1,0 +1,54 @@
+{
+  "frozen_at_utc": "2026-12-07T15:46:25+00:00",
+  "test_set_read": true,
+  "final_model": {
+    "name": "GB unweighted",
+    "algorithm": "HistGradientBoostingClassifier",
+    "hyperparameters": {
+      "min_samples_leaf": 100,
+      "max_leaf_nodes": 31,
+      "max_iter": 400,
+      "max_features": 0.6,
+      "learning_rate": 0.02,
+      "l2_regularization": 0.0
+    },
+    "class_weight": null,
+    "features": "all 43"
+  },
+  "secondary_model": {
+    "name": "GB unweighted, 8 variables",
+    "features": [
+      "discharge_disposition_id",
+      "medical_specialty",
+      "number_inpatient",
+      "payer_code",
+      "diag_1_group",
+      "diag_2_group",
+      "admission_source_id",
+      "diag_3_group"
+    ]
+  },
+  "models_evaluated_on_test": [
+    "LR baseline (week 2)",
+    "LR L1 (tuned)",
+    "Random forest",
+    "GB balanced (week 3)",
+    "GB unweighted",
+    "GB unweighted, 8 variables",
+    "Soft-voting ensemble (week 3)"
+  ],
+  "reference_for_comparison": "LR baseline (week 2)",
+  "primary_metric": "PR-AUC (average precision)",
+  "operating_point": {
+    "rule": "flag if score >= threshold",
+    "threshold": 0.15358702045470882,
+    "chosen_as": "80th percentile of out-of-fold training scores"
+  },
+  "uncertainty": "patient-level (cluster) bootstrap, 1000 resamples, seed 42",
+  "fairness_groups": [
+    "gender",
+    "race",
+    "age band"
+  ],
+  "evaluated_at_utc": "2026-12-07T15:53:15+00:00"
+}

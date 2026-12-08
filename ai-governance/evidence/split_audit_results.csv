@@ -1,0 +1,7 @@
+model,split,PR-AUC,PR-AUC sd,ROC-AUC
+Gradient boosting (final),random (by encounter),0.2345,0.0082,0.6771
+Gradient boosting (final),grouped (by patient),0.2332,0.0047,0.6758
+Random forest,random (by encounter),0.2302,0.006,0.6735
+Random forest,grouped (by patient),0.229,0.005,0.6723
+Logistic regression (baseline),random (by encounter),0.2143,0.0027,0.6626
+Logistic regression (baseline),grouped (by patient),0.2144,0.0024,0.6629
