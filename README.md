@@ -149,8 +149,8 @@ As required by the course guidelines, the [ai-governance](ai-governance) folder 
 Requires **Python 3.13+**. We recommend [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs the exact versions from `uv.lock`.
 
 ```bash
-git clone https://github.com/diallothierno0223/ml_project_esilv.git
-cd ml_project_esilv
+git clone https://github.com/NoePayan/diabetes-readmission-prediction.git
+cd diabetes-readmission-prediction
 ```
 
 ### With uv (recommended)
@@ -213,7 +213,7 @@ X, y, folds = train[features], train["target"], train["fold"]
 ## Repository structure
 
 ```text
-ml_project_esilv/
+diabetes-readmission-prediction/
 ├── Week_1/
 │   ├── project_specification.pdf             # Problem, objectives, evaluation plan
 │   └── prompts.md                            # AI prompts, weeks 2 and 3 (in French)
