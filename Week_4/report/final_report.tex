@@ -1,0 +1,503 @@
+\documentclass[11pt,a4paper]{article}
+
+% ------------------------------------------------------------------
+% Packages (all available by default on Overleaf / TeX Live)
+% ------------------------------------------------------------------
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+\graphicspath{{figures/}}
+\setlist{itemsep=2pt,topsep=4pt}
+\newcommand{\var}[1]{\texttt{\detokenize{#1}}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\title{\textbf{Predicting Early Hospital Readmission of Diabetic Patients}\\[4pt]
+\large Final report -- Machine Learning project, ESILV A4 (2026--2027)}
+\author{Thierno Diallo \and Noe Payan \and Joe Vaseekaran \and Lisandru Zuccarelli}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Readmissions within 30 days of discharge are costly and can signal that a patient needed closer follow-up. Using the public \emph{Diabetes 130-US Hospitals} dataset (99,343 encounters of 69,990 patients after cleaning), we predict at discharge whether an encounter will be followed by a readmission within 30 days, a minority class of 11.4\,\%. All data splits are grouped by patient, every learned step is fitted inside the training folds, hyperparameters are chosen by nested cross-validation, and the test set (20\,\% of the patients) was used only once, after the final protocol had been frozen. A histogram gradient boosting model without class weighting is selected. On the test set it reaches a PR-AUC of 0.238 (95\,\% CI 0.214--0.261) against 0.220 for a logistic regression baseline (+8.5\,\%, paired 95\,\% CI of the difference $[+0.010, +0.028]$), with well-calibrated probabilities. If a follow-up team reviews the 20\,\% highest-risk discharges, it reaches about 40\,\% of the early readmissions, with a hit rate twice that of random selection. The gain over the baseline is statistically clear but small in practice. Prior inpatient visits and discharge disposition carry most of the signal. The model is markedly less effective for patients without a previous hospitalisation and for the oldest patients.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ==================================================================
+\section{Business scope}
+% ==================================================================
+
+\subsection{Problem}
+Unplanned readmissions shortly after discharge are frequent and expensive. In the US Medicare population, about one patient in five was rehospitalised within 30 days \cite{jencks2009}. Some of these readmissions may be avoided by better discharge planning and follow-up (phone call, early appointment, medication review). A hospital cannot give this follow-up to every patient, so a \textbf{risk score computed at discharge} could help a discharge-coordination team decide whom to review first.
+
+Patients with diabetes are a relevant population: they are hospitalised often, have many comorbidities, and their treatment is frequently changed during the stay \cite{strack2014}. The project is linked to our specialisation in Data and Artificial Intelligence, and to the interest of several team members in healthcare.
+
+\subsection{Research questions}
+\begin{enumerate}
+  \item \textbf{Main question.} Using only information available at discharge, can a model identify the encounters followed by a readmission within 30 days, and do better than a simple logistic regression?
+  \item \textbf{Second question.} Which variables are the most useful, and does a smaller set of variables give similar results?
+\end{enumerate}
+
+\subsection{Scope and intended use}
+The study is retrospective and academic. The model is meant as \emph{decision support} that ranks patients for review. It does not decide on care, does not claim that every readmission is preventable, and does not establish causes. Clinical deployment, prospective validation and causal conclusions are out of scope.
+
+% ==================================================================
+\section{Data}
+% ==================================================================
+
+\subsection{Source}
+The \emph{Diabetes 130-US Hospitals for Years 1999--2008} dataset \cite{uci2014} (UCI Machine Learning Repository) contains 101,766 inpatient encounters of 71,518 patients with diabetes, from 130 US hospitals. Each encounter is described by 50 columns: demographics (age band, sex, race), admission and discharge information (type, source, disposition, length of stay), the number of outpatient, emergency and inpatient visits in the previous year, three ICD-9 diagnoses, the number of procedures, lab tests and medications, two lab results (HbA1c, glucose serum), 23 diabetes medications and the readmission status (\texttt{<30}, \texttt{>30}, \texttt{NO}). The dataset was assembled and first analysed by Strack et al.\ \cite{strack2014}.
+
+\subsection{Cohort and target}
+Encounters ending in death or transfer to a hospice (2,423 encounters, discharge codes 11, 13, 14, 19, 20, 21) are removed, because a readmission cannot be observed normally for these patients. The cohort has \textbf{99,343 encounters of 69,990 patients}.
+
+The binary target is $y = 1$ if \var{readmitted} is \texttt{<30}, and $y = 0$ if it is \texttt{>30} or \texttt{NO}: a readmission after 30 days is not an early readmission. In the training patients the positive class represents \textbf{11.4\,\%} of the encounters (ratio about 1:8, Figure~\ref{fig:target}).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{target_distribution.png}
+  \caption{Target distribution in the training patients. Left: original label. Right: binary target used in the project.}
+  \label{fig:target}
+\end{figure}
+
+\subsection{Exploration and data quality}
+All the statistics below were computed on the training patients only, so that no decision depends on the test set.
+
+\paragraph{Missing values.} \var{weight} is missing in 96.9\,\% of the encounters and is dropped. \var{medical_specialty} (48.9\,\%) and \var{payer_code} (39.7\,\%) are kept, with missing values turned into an explicit \texttt{Unknown} category, because the absence of information may itself depend on the type of stay. \var{race} is missing in 2.3\,\% of the encounters. For \var{A1Cresult} and \var{max_glu_serum}, the value \texttt{None} means that the test was not performed (83.0\,\% and 94.8\,\%). It is coded \texttt{NotMeasured}, an informative category rather than a missing value.
+
+\paragraph{Constant and rare values.} Three medications (\var{examide}, \var{citoglipton}, \var{glimepiride-pioglitazone}) are constant in the training data and are dropped. Several categorical variables have many rare levels (73 medical specialties, 21 discharge codes); levels seen fewer than 50 times in a training fold are merged by the encoder.
+
+\paragraph{Outliers.} The numerical variables are counts with plausible values. They are strongly right-skewed: for instance, 66.6\,\% of the encounters have no inpatient visit in the previous year, but the maximum is 21, and the number of emergency visits reaches 76 although its 99th percentile is 3. These values are rare but possible (frequent users of the hospital) and carry signal, so they are kept. Tree models are insensitive to monotonic transformations, and the logistic regression uses standardised values.
+
+\paragraph{Repeated patients.} 13,050 of the 55,992 training patients have several encounters. Their encounters are not independent, which constrains how the data is split (Section~\ref{sec:split}).
+
+\paragraph{First associations.} The previous-year utilisation counts differ most between the two classes: early readmitted encounters had on average 1.22 prior inpatient visits against 0.56 for the others, and 0.35 emergency visits against 0.18. These are univariate associations between correlated variables, not causal effects.
+
+\subsection{Cleaning}
+Only row-wise operations, which use each row's own values, are applied before the split: \texttt{?} becomes missing, the age band becomes its midpoint (\texttt{[70-80)} $\rightarrow$ 75), the ICD-9 diagnoses are grouped into 9 clinical categories following \cite{strack2014} (plus \texttt{Missing}), and the admission and discharge codes are treated as categories. The clean dataset has \textbf{43 features}: 9 numerical and 34 categorical.
+
+% ==================================================================
+\section{Problem formalisation and methods}
+% ==================================================================
+
+\subsection{Formalisation}
+Let $x_i \in \mathcal{X}$ be the 43 features of encounter $i$, known at discharge, and $y_i \in \{0,1\}$ the early-readmission indicator. We learn a score $s(x) \approx P(y = 1 \mid x)$. Two uses are considered: \emph{ranking} the encounters by risk (main use), and estimating a \emph{probability} that can be read directly by clinicians.
+
+\subsection{Metrics}
+With 11.4\,\% positives, a model that always predicts ``no readmission'' has an accuracy of 88.6\,\% but finds no early readmission. Accuracy is therefore not used. The metrics are:
+\begin{itemize}
+  \item \textbf{PR-AUC} (average precision), the main metric. It focuses on the positive class and its chance level equals the prevalence (0.11). It is more informative than ROC-AUC under class imbalance \cite{saito2015}.
+  \item \textbf{ROC-AUC}, for comparison with the literature (chance level 0.5).
+  \item \textbf{Precision and recall when 20\,\% of the encounters are flagged}, the operational view. We assume that the follow-up team can review about 20\,\% of the discharges.
+  \item \textbf{Brier score}, log loss and a calibration line (intercept and slope of $\operatorname{logit} P(y{=}1) = a + b \operatorname{logit} s$; ideal $a = 0$, $b = 1$) \cite{vancalster2019}, to judge the probabilities.
+\end{itemize}
+
+\subsection{Models}
+\begin{itemize}
+  \item \textbf{Majority class} (\texttt{DummyClassifier}): floor for every metric.
+  \item \textbf{Logistic regression (baseline).} Linear model of the log-odds, with an L2 penalty, \texttt{class\_weight="balanced"} and $C = 1$. It is simple, fast and interpretable, and is a standard reference on this dataset. A tuned L2 version and an \textbf{L1 (lasso) version} are also tested. The L1 penalty sets useless coefficients to zero and serves as embedded feature selection.
+  \item \textbf{Random forest} \cite{breiman2001}: average of many decorrelated decision trees trained on bootstrap samples (bagging). It reduces variance and captures non-linear effects and interactions.
+  \item \textbf{Histogram gradient boosting} \cite{friedman2001,ke2017}: trees are added one at a time, each fitting the gradient of the loss of the current model. Continuous features are binned into histograms, which makes training fast on large tables. Gradient-boosted trees are generally among the strongest models for tabular data \cite{grinsztajn2022}.
+  \item \textbf{Soft-voting ensemble}: mean of the probabilities of the L1 regression, the forest and the boosting. Its members are fixed in advance, so nothing is learned on the validation folds.
+\end{itemize}
+Kernel SVMs and $k$-nearest neighbours were not used: an RBF SVM scales poorly to about 64,000 training rows, and distances are not very meaningful in about 200 mostly binary one-hot columns.
+
+\paragraph{Limitations of the methods.} The logistic regression cannot represent interactions or thresholds, such as the jump in risk after several prior stays, unless they are coded by hand. Tree ensembles are less interpretable and over-fit more easily. With class weighting, all models produce scores that rank well but are not calibrated probabilities (Section~\ref{sec:weighting}).
+
+% ==================================================================
+\section{Methodology}
+% ==================================================================
+
+\subsection{Data splitting}\label{sec:split}
+Because a patient can have several encounters, all splits are \textbf{grouped by patient}: a patient's encounters are always on the same side, otherwise a model could recognise a patient it has already seen.
+\begin{enumerate}
+  \item \textbf{Test set:} 20\,\% of the patients (13,998 patients, 19,802 encounters) are set aside with \texttt{GroupShuffleSplit} (seed 42). They were not used, not even to look at the target rate, until the final evaluation.
+  \item \textbf{Cross-validation:} the remaining 79,541 encounters (55,992 patients) are split into 5 folds with \texttt{StratifiedGroupKFold}, grouped by patient and stratified on the target (11.4\,\% positives in every fold). The \var{split} and \var{fold} columns are saved, so every model in the project is compared on exactly the same patients.
+\end{enumerate}
+
+\subsection{Preprocessing pipeline}
+Every step that learns from the data is inside one scikit-learn \texttt{Pipeline} \cite{pedregosa2011}, refitted on each training fold:
+\begin{itemize}
+  \item numerical features: median imputation, then standardisation;
+  \item categorical features: \texttt{Unknown} for missing values, then one-hot encoding, with levels seen fewer than 50 times merged into one \texttt{infrequent} column and unseen levels mapped to it.
+\end{itemize}
+
+\subsection{Preventing data leakage}
+Leakage is the most serious risk in this project, so each source was handled explicitly (Table~\ref{tab:leakage}).
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{5.2cm}Y}
+\toprule
+\textbf{Risk} & \textbf{Safeguard} \\
+\midrule
+Same patient in training and evaluation data & All splits grouped by \var{patient_nbr}, checked with assertions \\
+Statistics learned on evaluation data & Imputation, scaling and encoding refitted inside each training fold \\
+Identifiers or target used as features & \var{encounter_id}, \var{patient_nbr} and \var{readmitted} excluded \\
+Hyperparameters or features chosen on the evaluated fold & Nested cross-validation; feature selection repeated inside each outer training set \\
+Early stopping on a random split that separates a patient's encounters & Early stopping disabled; the number of trees is tuned instead \\
+Test set influencing decisions & Final decisions taken on the training folds; protocol written to disk before the test set is loaded \\
+Undetected leak & With shuffled labels, the pipelines fall back to chance (PR-AUC 0.115, ROC-AUC 0.50) \\
+\bottomrule
+\end{tabularx}
+\caption{Sources of leakage and how they were prevented.}
+\label{tab:leakage}
+\end{table}
+
+\subsection{Hyperparameter tuning}
+Tuning on the 5 folds and reporting the best score on the same folds would be optimistic. We therefore used \textbf{nested cross-validation}. For each outer fold $i$, each configuration is trained on 3 of the 4 other folds and scored on the fourth, for the 4 possible choices. The configuration with the best mean inner PR-AUC is refitted on the 4 folds and evaluated once on fold $i$. Fold $i$ never takes part in choosing its own hyperparameters. The search spaces were a grid of 7 values of $C$ for the logistic regressions, 12 random configurations for the forest and 20 for the boosting (Table~\ref{tab:hyper}).
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\linewidth}{lYY}
+\toprule
+\textbf{Model} & \textbf{Search space} & \textbf{Selected (all 5 folds)} \\
+\midrule
+Logistic regression L2 / L1 & $C \in \{0.001, 0.003, \dots, 1\}$ & L2: $C = 0.1$; L1: $C = 0.3$ \\
+Random forest (300 trees) & \texttt{min\_samples\_leaf}, \texttt{max\_features}, \texttt{max\_depth} & 20, 0.3, 20 \\
+Gradient boosting & learning rate, iterations, leaves, min.\ samples per leaf, L2 penalty, feature share per split & 0.02, 400, 31, 100, 0, 0.6 \\
+\bottomrule
+\end{tabularx}
+\caption{Hyperparameter search and selected values.}
+\label{tab:hyper}
+\end{table}
+
+\subsection{Statistical comparison}
+Models are compared \emph{paired}, on the same folds or patients. In cross-validation the training sets overlap, so a plain paired $t$-test is over-confident. We used the corrected resampled $t$-test of Nadeau and Bengio \cite{nadeau2003}, with a Holm correction for the five models tested \cite{holm1979}. On the test set, 95\,\% confidence intervals come from a \textbf{patient-level bootstrap} \cite{efron1993} (1,000 resamples): patients, not encounters, are drawn with replacement, and each encounter takes the weight of its patient. Differences between models are computed within each resample.
+
+\subsection{Feature selection}
+Three families were compared, each applied to the 43 original variables and repeated inside each outer training fold: a \textbf{filter} (mutual information), a \textbf{wrapper} (forward selection with a small boosting model on two inner splits) and an \textbf{embedded} method (L1 logistic regression, ranking variables by $|\text{coefficient}| \times$ standard deviation). A smaller set was considered ``as good'' if it lost at most 0.005 PR-AUC, a tolerance fixed in advance.
+
+\subsection{Final protocol}
+The decisions left open after the experiments (class weighting, feature set, flagging threshold) were taken on the training folds only. The full protocol (final model, hyperparameters, threshold, models to evaluate, metrics, bootstrap settings, fairness groups) was then saved to \var{final_protocol.json} \emph{before} the test set was read. The test set was scored once and nothing was changed afterwards.
+
+% ==================================================================
+\section{Results}
+% ==================================================================
+
+\subsection{Baseline}
+In cross-validation the logistic regression nearly doubles the PR-AUC of the majority class (0.214 $\pm$ 0.002 against 0.114) and reaches a ROC-AUC of 0.663 $\pm$ 0.007. Its training and validation PR-AUC are almost equal (0.221 and 0.214): the model \emph{under-fits}, which motivated more flexible models. The majority class has the best accuracy (0.886) and finds no early readmission, which confirms that accuracy is not a suitable metric here.
+
+\subsection{Model comparison in cross-validation}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Model} & \textbf{PR-AUC} & \textbf{ROC-AUC} & \textbf{Recall@20\%} & \textbf{Gain vs baseline} & \textbf{$p$ (Holm)} \\
+\midrule
+Gradient boosting (balanced) & \textbf{0.230} $\pm$ 0.004 & 0.674 $\pm$ 0.008 & \textbf{0.396} & +7.0\,\% & 0.010 \\
+Soft-voting ensemble & 0.228 $\pm$ 0.003 & \textbf{0.676} $\pm$ 0.008 & 0.392 & +6.4\,\% & 0.007 \\
+Random forest & 0.227 $\pm$ 0.005 & 0.673 $\pm$ 0.008 & 0.389 & +5.7\,\% & 0.055 \\
+Logistic regression L1 (tuned) & 0.215 $\pm$ 0.002 & 0.664 $\pm$ 0.007 & 0.376 & +0.1\,\% & 1.000 \\
+Logistic regression L2 (tuned) & 0.214 $\pm$ 0.002 & 0.664 $\pm$ 0.007 & 0.376 & 0.0\,\% & 1.000 \\
+Logistic regression (baseline) & 0.214 $\pm$ 0.002 & 0.663 $\pm$ 0.007 & 0.376 & -- & -- \\
+\midrule
+Majority class & 0.114 & 0.500 & 0.204 & & \\
+\bottomrule
+\end{tabular}
+\caption{Nested 5-fold cross-validation on the training patients (mean $\pm$ standard deviation over folds). $p$: corrected resampled $t$-test against the baseline, Holm-adjusted.}
+\label{tab:cv}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Tree models beat the baseline.} Gradient boosting improves the PR-AUC by 7\,\% and wins on all 5 folds. With the same number of flagged encounters, it reaches 187 more early readmissions out of 9,098.
+  \item \textbf{Tuning a logistic regression brings nothing:} the gain comes from the tree models' ability to represent non-linear effects and interactions, not from regularisation.
+  \item \textbf{The ensemble does not improve on boosting alone} (difference $-0.0014$, $p = 0.42$) and costs about 5 times more to train.
+\end{itemize}
+
+\subsection{Over-fitting, under-fitting and amount of data}
+Figure~\ref{fig:overfit} compares training and validation PR-AUC. The logistic regressions hardly over-fit (gap about 0.006), so they are limited by bias. The random forest has a very large gap (0.517 against 0.227) and the boosting a moderate one (0.284 against 0.230). Both nevertheless have the best validation scores: the gap alone does not make a model worse. The learning curve of the boosting flattens: going from 75\,\% to 100\,\% of the training patients only raises the validation PR-AUC from 0.227 to 0.230. More patients of the same kind would bring little; more informative variables would probably help more.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{overfitting_learning_curve.png}
+  \caption{Left: training vs validation PR-AUC. Right: learning curve of the gradient boosting (subsets of training patients, validation on the outer folds).}
+  \label{fig:overfit}
+\end{figure}
+
+\subsection{Feature selection}
+Figure~\ref{fig:fs} shows the PR-AUC as a function of the number of variables kept. With the embedded method, \textbf{8 variables} keep the boosting within the tolerance (0.2255 against 0.2296), and 15 to 20 variables lose nothing. The embedded ranking is also stable across folds (mean Jaccard index 0.87 between the top-10 sets). The wrapper over-fits its two inner splits and is unstable (Jaccard 0.30). The two variables \var{number_inpatient} and \var{discharge_disposition_id} are in the top 10 of all three methods in all 5 folds.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{feature_selection.png}
+  \caption{Feature selection: outer-fold PR-AUC as a function of the number of variables kept, for the three selection families. Grey band: tolerance of 0.005 below the 43-variable model.}
+  \label{fig:fs}
+\end{figure}
+
+\subsection{Class weighting and calibration}\label{sec:weighting}
+Up to this point, all models used \texttt{class\_weight="balanced"}, which gives the positive class about 8 times more weight. Table~\ref{tab:weight} compares the boosting with and without weights, using the same hyperparameters and folds.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Gradient boosting} & \textbf{PR-AUC} & \textbf{Recall@20\%} & \textbf{Brier} & \textbf{Mean risk} & \textbf{Calib.\ intercept} & \textbf{Calib.\ slope} \\
+\midrule
+Balanced weights & 0.230 $\pm$ 0.005 & 0.397 & 0.214 & 0.448 & $-1.97$ & 1.03 \\
+No weighting & \textbf{0.233} $\pm$ 0.005 & 0.396 & \textbf{0.096} & \textbf{0.114} & $+0.08$ & 1.04 \\
+\bottomrule
+\end{tabular}
+\caption{Effect of class weighting (5-fold cross-validation). Prevalence 0.114; a constant prediction has a Brier score of 0.101.}
+\label{tab:weight}
+\end{table}
+
+The ranking is almost the same (PR-AUC $+0.0035$, 95\,\% CI $[-0.0003, +0.0073]$), but the probabilities are not. The balanced model predicts 0.448 on average for a prevalence of 0.114, so its scores can only be used to rank. The unweighted model is calibrated without any extra step (Figure~\ref{fig:calib}). Following a rule fixed before the comparison (no PR-AUC loss larger than 0.005 and a lower Brier score), the \textbf{unweighted model was selected}. Weighting is not needed to handle the imbalance here: the imbalance is handled by the choice of metric and by the flagging rule, not by the loss.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth]{calibration_weighting_cv.pdf}
+  \caption{Calibration (out-of-fold, training patients) and distribution of the scores, with and without class weighting.}
+  \label{fig:calib}
+\end{figure}
+
+The other two decisions were taken the same way. The final model keeps the \textbf{43 variables}: the compact 8-variable version lost 0.0065 PR-AUC in cross-validation, and it is evaluated on the test set as a secondary model. The \textbf{flagging threshold} is fixed at 0.154, the 80th percentile of the out-of-fold scores, so that a single patient can be scored without knowing the others. It flags 19.5\,\% to 20.7\,\% of each fold.
+
+\subsection{Final evaluation on the test set}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Model} & \textbf{PR-AUC [95\% CI]} & \textbf{ROC-AUC} & \textbf{Recall@20\%} & \textbf{Brier} & \textbf{CV PR-AUC} \\
+\midrule
+\textbf{Gradient boosting, unweighted (final)} & \textbf{0.238} [0.214, 0.261] & 0.675 & 0.397 & \textbf{0.094} & 0.233 \\
+Gradient boosting, balanced & 0.235 [0.212, 0.257] & 0.675 & \textbf{0.406} & 0.216 & 0.230 \\
+Gradient boosting, 8 variables & 0.233 [0.210, 0.255] & 0.669 & 0.394 & 0.094 & 0.227 \\
+Soft-voting ensemble & 0.232 [0.209, 0.253] & \textbf{0.677} & 0.397 & 0.201 & 0.228 \\
+Random forest & 0.229 [0.206, 0.252] & 0.672 & 0.388 & 0.172 & 0.227 \\
+Logistic regression L1 & 0.220 [0.198, 0.240] & 0.668 & 0.387 & 0.225 & 0.215 \\
+Logistic regression (baseline) & 0.220 [0.198, 0.240] & 0.667 & 0.387 & 0.225 & 0.214 \\
+\bottomrule
+\end{tabular}
+\caption{Single evaluation on the test set (19,802 encounters, 13,998 patients never used before, prevalence 0.112). Intervals: patient-level bootstrap. Last column: cross-validation estimate.}
+\label{tab:test}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{test_comparison.pdf}
+  \caption{Test set. Left: PR-AUC with 95\,\% bootstrap intervals (diamonds) and cross-validation means (white circles). Centre and right: precision--recall and ROC curves.}
+  \label{fig:test}
+\end{figure}
+
+\paragraph{The cross-validation estimates were honest.} Every model scores 0.002 to 0.006 higher on the test set than in cross-validation, well within the bootstrap intervals (about $\pm 0.023$), and the models come in the same order (Figure~\ref{fig:test}). The small upward shift is consistent with the final models being trained on 25\,\% more patients than the fold models. There is no sign that tuning or feature decisions over-fitted the folds.
+
+\paragraph{The gain over the baseline holds on new patients.} The final model improves the PR-AUC by 0.019 (+8.5\,\%). The individual intervals of the two models overlap, but the \emph{paired} 95\,\% interval of the difference, $[+0.010, +0.028]$, excludes zero (bootstrap $p < 0.001$), because both models are evaluated on the same patients. The random forest (+4.2\,\%, $p = 0.03$), the ensemble (+5.6\,\%) and the 8-variable model (+5.9\,\%) also beat the baseline. Weighted and unweighted boosting are not distinguishable ($+0.003$, CI $[-0.001, +0.006]$), and the ensemble is slightly worse than boosting alone ($-0.006$, $p = 0.01$).
+
+\paragraph{Calibration holds.} The mean predicted risk is 0.114 against an observed 0.112, with a calibration slope of 1.04 and a Brier score of 0.094 (Figure~\ref{fig:capacity}, right).
+
+\subsection{Operational interpretation}
+With the fixed threshold, the model flags 19.8\,\% of the test encounters (20\,\% planned). Precision is 22.3\,\% and recall 39.5\,\% (876 of 2,216 early readmissions). \textbf{Per 1,000 discharges, about 198 patients are flagged and 44 of them are readmitted within 30 days, against about 22 with random selection} (lift of 2.0).
+
+The practical gain over the baseline is \textbf{small at this capacity}: 879 against 857 early readmissions reached in the top 20\,\% (+22, recall +1.0 point). The gap is larger for a team with less capacity (10\,\%: recall 25.5\,\% against 23.6\,\%; 15\,\%: 33.7\,\% against 31.4\,\%), because the boosting mostly improves the very top of the ranking (Figure~\ref{fig:capacity}, left).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\linewidth]{test_capacity_calibration.pdf}
+  \caption{Test set. Left: share of early readmissions reached as a function of the share of discharges reviewed. Right: calibration of the final model (deciles).}
+  \label{fig:capacity}
+\end{figure}
+
+\subsection{Interpretation of the final model}
+Permutation importance on the test set confirms the cross-validation results. Shuffling \var{number_inpatient} costs 0.073 PR-AUC and shuffling \var{discharge_disposition_id} costs 0.054; every other variable costs less than 0.007. The rank correlation with the week-3 importances is 0.78. The predicted risk follows the observed rate closely (Figure~\ref{fig:risk}): it rises from 8.6\,\% with no prior inpatient visit to 36.3\,\% with five or more, and from 9.0\,\% for a discharge home to 27.9\,\% for a transfer to a rehabilitation facility. Both variables are proxies for severity, frailty and need for care, and both are known at discharge. They are associations: changing the discharge destination would not, by itself, change a patient's risk.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{test_risk_profiles.pdf}
+  \caption{Observed early-readmission rate and mean predicted risk on the test set, by number of inpatient visits in the previous year (left) and by discharge disposition (right, 7 most frequent codes).}
+  \label{fig:risk}
+\end{figure}
+
+\subsection{Error analysis and fairness}
+\paragraph{Who is missed?} The model mostly recognises patients who have already been hospitalised. On the test set, recall is 14.5\,\% for encounters with no inpatient visit in the previous year, against 98.9\,\% with three or more. Yet half of the early readmissions (1,142 of 2,216) are patients without a prior visit, and the model reaches only 166 of them. In cross-validation, the baseline, the forest and the boosting missed largely the same cases (Jaccard index 0.78 to 0.86 between their sets of missed readmissions). This points to a limit of the available information rather than of the algorithm. In cross-validation, many false positives were not random either: 57.5\,\% of them were readmitted after more than 30 days, against 40.3\,\% of all negatives.
+
+\paragraph{Fairness.} A follow-up programme that reaches fewer of the readmitted patients in one group would create an inequity of access to care. We therefore compared recall (\emph{equal opportunity} \cite{hardt2016}), false positive rate and calibration across groups, using the single test threshold (Figure~\ref{fig:fair}).
+\begin{itemize}
+  \item \textbf{Sex:} with the same prevalence (11.2\,\%), women are flagged slightly more often (20.9\,\% against 18.5\,\%), have a higher recall (41.7\,\% against 37.1\,\%) and a slightly over-predicted risk (0.117 against 0.112 observed). The gap is moderate but should be monitored.
+  \item \textbf{Race:} the two large groups are treated alike (recall 39.8\,\% Caucasian, 40.4\,\% African American). The other groups are too small to conclude (10 to 39 early readmissions). Encounters with a missing race have a low recall (10.5\,\%, 95\,\% CI 4--24\,\%), which may reflect hospitals that record less information.
+  \item \textbf{Age:} this is the largest gap. Recall is 59.9\,\% and ROC-AUC 0.78 under 40, against 36.5\,\% and 0.63 at 80 and over, although the oldest patients have the highest prevalence. Their readmissions probably depend on factors absent from the data (frailty, cognition, social support).
+\end{itemize}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{fairness.pdf}
+  \caption{Fairness on the test set. Left: recall by group with Wilson 95\,\% intervals ($n+$: number of early readmissions in the group). Right: mean predicted risk vs observed rate by group (point size: number of encounters).}
+  \label{fig:fair}
+\end{figure}
+
+% ==================================================================
+\section{Obstacles and how they were addressed}
+% ==================================================================
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{4.2cm}Y}
+\toprule
+\textbf{Obstacle} & \textbf{How it was addressed} \\
+\midrule
+Class imbalance (11.4\,\% positives) & PR-AUC as main metric; precision and recall at a fixed review capacity; class weighting tested and finally not needed (calibration better without it) \\
+Repeated patients & Patient-grouped split and folds; patient-level bootstrap \\
+Missing and coded values & \texttt{Unknown} category, \texttt{NotMeasured} for tests not performed, \var{weight} dropped; all imputation inside the pipeline \\
+High-cardinality categories & Rare levels merged inside each training fold (\texttt{min\_frequency=50}) \\
+Under-fitting of the baseline & Non-linear models (forest, boosting), which capture interactions and thresholds \\
+Over-fitting of tree models & Tuned depth, leaf size and feature subsampling; validation score as the criterion; learning curve \\
+Optimistic model selection & Nested cross-validation, corrected $t$-test with Holm adjustment \\
+Optimistic final estimate & Test set used once, after freezing the protocol \\
+Uncalibrated scores & Unweighted model, calibration checked by intercept, slope and Brier score \\
+Computing time (several hours) & Fits cached to disk; forest configurations compared with 100 trees, final models with 300 \\
+\bottomrule
+\end{tabularx}
+\caption{Main obstacles and the answers adopted.}
+\end{table}
+
+% ==================================================================
+\section{Discussion and conclusion}
+% ==================================================================
+
+\subsection{Answers to the research questions}
+\textbf{Can a model do better than a logistic regression?} Yes, but modestly. On patients never used during development, the final gradient boosting reaches a PR-AUC of 0.238 against 0.220 for the baseline (+8.5\,\%, statistically supported), about twice the chance level. Reviewing the 20\,\% highest-risk discharges reaches about 40\,\% of the early readmissions, with one flagged patient in 4.5 being a true early readmission, against one in 9 at random. The model gives calibrated probabilities, which makes it easier to explain to clinicians. At a review capacity of 20\,\%, however, its practical advantage over a logistic regression is small (about one percentage point of recall).
+
+\textbf{Which variables are useful?} The number of inpatient visits in the previous year and the discharge disposition carry most of the signal. Eight variables give 98\,\% of the full model's PR-AUC on the test set.
+
+\subsection{Business conclusion}
+A risk score of this kind can help a discharge-coordination team prioritise its follow-up calls: it doubles the hit rate compared with random selection. It cannot replace clinical judgement. Most early readmissions are still missed, especially among patients hospitalised for the first time and among the oldest patients. Its ROC-AUC (0.675) is in the range typically reported for readmission models built on administrative data \cite{kansagara2011}. If a hospital only needs a simple and transparent tool, the logistic regression remains a reasonable choice. The boosting is more useful when the review capacity is small or when calibrated probabilities are needed.
+
+\subsection{Limitations}
+\begin{itemize}
+  \item \textbf{Information ceiling:} all models make largely the same errors. The variables describe hospital use and coding, not the patient's functional status, social situation or discharge plan.
+  \item \textbf{Old, US-only data} (1999--2008, ICD-9): medical practice and coding have changed. Temporal and external validation would be required before any real use.
+  \item \textbf{One test split:} the intervals reflect the sampling of patients, not the variation between hospitals or over time.
+  \item \textbf{Limited search:} small random hyperparameter search, with some selected values at the edge of their grid.
+  \item \textbf{Fairness:} lower recall for older patients; several race groups are too small to be evaluated.
+  \item \textbf{Associations, not causes.} This is an academic proof of concept, not a medical device.
+\end{itemize}
+
+\subsection{Possible improvements}
+\begin{itemize}
+  \item \textbf{Richer variables} (social and functional status, lab values at discharge, time since the last discharge, follow-up appointments). Given the flat learning curve, this is the most promising direction.
+  \item \textbf{Patient history} built from earlier encounters of the same patient, provided their order in time can be established.
+  \item \textbf{A cost-based operating point}, set from the cost of a follow-up action and the cost of a readmission rather than a fixed capacity of 20\,\%.
+  \item \textbf{Monitoring} of calibration and of recall by group after deployment, with recalibration if the prevalence changes, as recommended by reporting guidelines for clinical prediction models \cite{collins2015}.
+  \item \textbf{A specific review rule for first-time patients}, for whom the model reaches only 15\,\% of early readmissions.
+\end{itemize}
+
+\subsection{Use of generative AI}
+Generative AI assistants were used as engineering accelerators: for boilerplate code, debugging, reviewing the notebooks for leakage, and drafting text, including this report. The team checked every preprocessing step, statistical choice and number against the notebooks. The critical prompts and the AI errors we caught and corrected are documented in the \texttt{ai-governance} folder of the repository (\texttt{PROMPT\_LOG.md} and \texttt{AI\_AUDIT.md}).
+
+\subsection{Reproducibility}
+The code is organised as one notebook per week (\texttt{Week\_2}, \texttt{Week\_3}, \texttt{Week\_4}). Library versions are locked in \texttt{uv.lock}, and all random seeds are fixed to 42. The split, the hyperparameters, the final protocol and the fitted final model are saved in the \texttt{outputs} folders.
+
+% ==================================================================
+\begin{thebibliography}{99}
+\small
+
+\bibitem{uci2014}
+J.~Clore, K.~Cios, J.~DeShazo and B.~Strack.
+\newblock Diabetes 130-US Hospitals for Years 1999--2008 [Dataset].
+\newblock UCI Machine Learning Repository, 2014.
+\newblock \url{https://doi.org/10.24432/C5230J}
+
+\bibitem{strack2014}
+B.~Strack, J.~P. DeShazo, C.~Gennings, J.~L. Olmo, S.~Ventura, K.~J. Cios and J.~N. Clore.
+\newblock Impact of HbA1c measurement on hospital readmission rates: analysis of 70,000 clinical database patient records.
+\newblock \emph{BioMed Research International}, 2014:781670, 2014.
+\newblock \url{https://doi.org/10.1155/2014/781670}
+
+\bibitem{jencks2009}
+S.~F. Jencks, M.~V. Williams and E.~A. Coleman.
+\newblock Rehospitalizations among patients in the Medicare fee-for-service program.
+\newblock \emph{New England Journal of Medicine}, 360(14):1418--1428, 2009.
+
+\bibitem{kansagara2011}
+D.~Kansagara, H.~Englander, A.~Salanitro, D.~Kagen, C.~Theobald, M.~Freeman and S.~Kripalani.
+\newblock Risk prediction models for hospital readmission: a systematic review.
+\newblock \emph{JAMA}, 306(15):1688--1698, 2011.
+
+\bibitem{breiman2001}
+L.~Breiman.
+\newblock Random forests.
+\newblock \emph{Machine Learning}, 45(1):5--32, 2001.
+
+\bibitem{friedman2001}
+J.~H. Friedman.
+\newblock Greedy function approximation: a gradient boosting machine.
+\newblock \emph{Annals of Statistics}, 29(5):1189--1232, 2001.
+
+\bibitem{ke2017}
+G.~Ke, Q.~Meng, T.~Finley, T.~Wang, W.~Chen, W.~Ma, Q.~Ye and T.-Y. Liu.
+\newblock LightGBM: a highly efficient gradient boosting decision tree.
+\newblock In \emph{Advances in Neural Information Processing Systems 30}, 2017.
+
+\bibitem{grinsztajn2022}
+L.~Grinsztajn, E.~Oyallon and G.~Varoquaux.
+\newblock Why do tree-based models still outperform deep learning on typical tabular data?
+\newblock In \emph{Advances in Neural Information Processing Systems 35 (Datasets and Benchmarks Track)}, 2022.
+
+\bibitem{saito2015}
+T.~Saito and M.~Rehmsmeier.
+\newblock The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets.
+\newblock \emph{PLoS ONE}, 10(3):e0118432, 2015.
+
+\bibitem{vancalster2019}
+B.~Van~Calster, D.~J. McLernon, M.~van Smeden, L.~Wynants and E.~W. Steyerberg.
+\newblock Calibration: the Achilles heel of predictive analytics.
+\newblock \emph{BMC Medicine}, 17:230, 2019.
+
+\bibitem{nadeau2003}
+C.~Nadeau and Y.~Bengio.
+\newblock Inference for the generalization error.
+\newblock \emph{Machine Learning}, 52(3):239--281, 2003.
+
+\bibitem{holm1979}
+S.~Holm.
+\newblock A simple sequentially rejective multiple test procedure.
+\newblock \emph{Scandinavian Journal of Statistics}, 6(2):65--70, 1979.
+
+\bibitem{efron1993}
+B.~Efron and R.~J. Tibshirani.
+\newblock \emph{An Introduction to the Bootstrap}.
+\newblock Chapman \& Hall, 1993.
+
+\bibitem{hardt2016}
+M.~Hardt, E.~Price and N.~Srebro.
+\newblock Equality of opportunity in supervised learning.
+\newblock In \emph{Advances in Neural Information Processing Systems 29}, 2016.
+
+\bibitem{collins2015}
+G.~S. Collins, J.~B. Reitsma, D.~G. Altman and K.~G.~M. Moons.
+\newblock Transparent reporting of a multivariable prediction model for individual prognosis or diagnosis (TRIPOD): the TRIPOD statement.
+\newblock \emph{Annals of Internal Medicine}, 162(1):55--63, 2015.
+
+\bibitem{pedregosa2011}
+F.~Pedregosa et al.
+\newblock Scikit-learn: machine learning in Python.
+\newblock \emph{Journal of Machine Learning Research}, 12:2825--2830, 2011.
+
+\end{thebibliography}
+
+\end{document}
